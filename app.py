@@ -1,47 +1,61 @@
 import cv2
-import numpy as np
+from ultralytics import YOLO
+import threading
+import queue
 
-# 1. Cargar el modelo de Red Neuronal
-model_file = "res10_300x300_ssd_iter_140000.caffemodel"
-config_file = "deploy.prototxt"
-net = cv2.dnn.readNetFromCaffe(config_file, model_file)
+# 1. Clase para leer la cámara en un hilo separado (Máxima fluidez)
+class VideoStream:
+    def __init__(self, src=0):
+        self.cap = cv2.VideoCapture(src)
+        self.q = queue.Queue(maxsize=3) # Buffer pequeño para tener siempre lo último
+        self.stopped = False
+        self.t = threading.Thread(target=self.update, args=())
+        self.t.daemon = True
 
-cap = cv2.VideoCapture(0)
+    def start(self):
+        self.t.start()
+        return self
+
+    def update(self):
+        while not self.stopped:
+            ret, frame = self.cap.read()
+            if not ret:
+                self.stopped = True
+                continue
+            if not self.q.full():
+                self.q.put(frame)
+
+    def read(self):
+        return self.q.get() if not self.q.empty() else None
+
+# 2. Configuración del modelo más potente (YOLOv8 Nano o Small)
+model = YOLO('yolov8n.pt')  # Se descarga solo la primera vez
+
+stream = VideoStream(0).start()
+print("SISTEMA ROBUSTO INICIADO...")
 
 while True:
-    ret, frame = cap.read()
-    if not ret: break
+    frame = stream.read()
+    if frame is None: continue
 
-    h, w = frame.shape[:2]
+    # 3. DETECCIÓN DE ALTA PRECISIÓN
+    # persist=True ayuda a mantener el ID de la persona aunque se tape un segundo
+    results = model.track(frame, classes=0, conf=0.5, persist=True, verbose=False)
 
-    # 2. Preparar la imagen para la red neuronal (Blob)
-    blob = cv2.dnn.blobFromImage(cv2.resize(frame, (300, 300)), 1.0,
-                                  (300, 300), (104.0, 177.0, 123.0))
+    if results[0].boxes:
+        for box in results[0].boxes:
+            # Dibujamos un diseño más profesional
+            x1, y1, x2, y2 = map(int, box.xyxy[0])
+            id_persona = int(box.id) if box.id is not None else 0
+            
+            # Rectángulo con esquinas redondeadas o estilo 'HUD'
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            cv2.putText(frame, f"ALERTA ID:{id_persona}", (x1, y1 - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
-    # 3. Pasar el blob por la red
-    net.setInput(blob)
-    detecciones = net.forward()
-
-    # 4. Iterar sobre las detecciones
-    for i in range(0, detecciones.shape[2]):
-        confianza = detecciones[0, 0, i, 2]
-
-        # Solo mostrar si la confianza es mayor al 50%
-        if confianza > 0.5:
-            # Obtener coordenadas del cuadro
-            box = detecciones[0, 0, i, 3:7] * np.array([w, h, w, h])
-            (startX, startY, endX, endY) = box.astype("int")
-
-            # Dibujar el rectángulo y la confianza
-            text = f"{confianza * 100:.2f}%"
-            cv2.rectangle(frame, (startX, startY), (endX, endY), (0, 255, 0), 2)
-            cv2.putText(frame, text, (startX, startY - 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 2)
-
-    cv2.imshow("Deteccion con Deep Learning (OpenCV DNN)", frame)
+    cv2.imshow("Sistema de Seguridad Robusto v8", frame)
 
     if cv2.waitKey(1) & 0xFF == ord('q'):
         break
 
-cap.release()
 cv2.destroyAllWindows()
